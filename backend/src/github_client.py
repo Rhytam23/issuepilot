@@ -35,7 +35,7 @@ def fetch_issues(repo_name: str, token: Optional[str] = None) -> List[Dict]:
         }
         
         try:
-            response = requests.get(url, headers=headers, params=params)
+            response = requests.get(url, headers=headers, params=params, timeout=30)
             response.raise_for_status()
             data = response.json()
             
@@ -66,7 +66,7 @@ def fetch_issues(repo_name: str, token: Optional[str] = None) -> List[Dict]:
             page += 1
             
         except requests.exceptions.RequestException as e:
-            print(f"Error fetching issues: {e}")
-            break
+            # Let the caller report it: stopping here would look like a finished sync.
+            raise RuntimeError(f"Could not fetch issues for {repo_name}: {e}") from e
 
     return issues

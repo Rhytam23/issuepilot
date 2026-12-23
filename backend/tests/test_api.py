@@ -1,65 +1,106 @@
-from fastapi.testclient import TestClient
-from src.main import app
-import os
+import hashlib
+import hmac
 import json
+import sqlite3
 
-client = TestClient(app)
+import pytest
+from fastapi.testclient import TestClient
 
-def test_read_main():
-    response = client.get("/docs")
-    assert response.status_code == 200
+import src.main as main
+from src.config import Config
+from src.storage import Storage
 
-def test_list_issues_empty():
-    # Ensure storage is empty or mocked if needed, but for now just check 200 OK
-    response = client.get("/issues")
-    assert response.status_code == 200
-    data = response.json()
-    assert isinstance(data, dict)
-    assert "items" in data
-    assert isinstance(data["items"], list)
+HEADERS = {"X-API-Key": "test-key"}
 
-def test_sync_issues_validation():
-    # Should fail if REPO_NAME is not set, but we set a dummy one in config or env
-    # This just tests the endpoint is reachable
-    headers = {"X-API-Key": "dev-secret-key"}
-    response = client.post("/sync", headers=headers)
-    # It might return 200 (background task started) or 400 if config missing
-    assert response.status_code in [200, 400] 
 
-def test_triage_flow():
-    # Mock data for storage to test triage without external dependencies
-    # For simplicity in this "judge friendly" plan, we just check the endpoint exists
-    # and returns 200 or 500 (if model error)
-    headers = {"X-API-Key": "dev-secret-key"}
-    response = client.post("/triage", headers=headers)
-    assert response.status_code in [200, 500]
+def issue(id, number=1, title="Crash on startup", repo="acme/app", **extra):
+    return {"id": id, "number": number, "title": title, "body": "", "state": "open",
+            "created_at": "2024-01-01T00:00:00Z", "html_url": "https://github.com/acme/app/issues/1",
+            "repository": repo, **extra}
 
-def test_dashboard_access():
-    response = client.get("/dashboard")
-    assert response.status_code == 200
 
-def test_stats_endpoint():
-    response = client.get("/stats")
-    assert response.status_code == 200
-    data = response.json()
-    assert "status_counts" in data
-    assert "label_counts" in data
+@pytest.fixture
+def client(tmp_path, monkeypatch):
+    monkeypatch.setattr(Config, "API_KEY", "test-key")
+    monkeypatch.setattr(Config, "WEBHOOK_SECRET", "hook-secret")
+    monkeypatch.setattr(Config, "STORAGE_FILE", str(tmp_path / "test.db"))
+    monkeypatch.setattr(main, "storage", Storage())
+    monkeypatch.setattr(main.classifier, "model_path", str(tmp_path / "model.pkl"))
+    monkeypatch.setattr(main.classifier, "vectorizer_path", str(tmp_path / "vectorizer.pkl"))
+    main.limiter.reset()
+    with TestClient(main.app) as c:
+        yield c
 
-def test_export_endpoint():
-    response = client.get("/export")
-    assert response.status_code == 200
-    assert response.headers["content-type"] == "text/csv"
 
-def test_manual_feedback():
-    # Attempt to patch a non-existent issue first (404 check)
-    response = client.patch("/issues/999999", json={"label": "bug"})
-    assert response.status_code == 404
+def send_webhook(client, payload, secret="hook-secret"):
+    body = json.dumps(payload).encode()
+    signature = "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
+    return client.post("/webhook", content=body, headers={"X-Hub-Signature-256": signature})
 
-def test_list_issues_repo_filter():
-    response = client.get("/issues?repository=owner/repo")
-    assert response.status_code == 200
-    data = response.json()
-    assert "items" in data
-    # We expect items (if any) to match the repo, but since DB might be empty or mocked, 
-    # we just check the structure and status is correct.
-    assert isinstance(data["items"], list)
+
+@pytest.mark.parametrize("path", ["/issues", "/stats", "/export"])
+def test_data_needs_the_right_key(client, path):
+    assert client.get(path).status_code in (401, 403)
+    assert client.get(path, headers={"X-API-Key": "dev-secret-key"}).status_code == 401
+    assert client.get(path, headers=HEADERS).status_code == 200
+
+
+@pytest.mark.parametrize("path", ["/", "/login", "/dashboard"])
+def test_pages_load(client, path):
+    assert client.get(path).status_code == 200
+
+
+def test_repository_filter_and_shared_issue_numbers(client):
+    main.storage.bulk_save([issue(1, repo="acme/app"), issue(2, repo="acme/web")])
+    data = client.get("/issues?repository=acme/web", headers=HEADERS).json()
+    assert [i["id"] for i in data["items"]] == [2]
+
+
+def test_triage_labels_issues_and_keeps_manual_corrections(client):
+    main.storage.bulk_save([issue(1), issue(2, number=2, title=None)])
+    assert client.patch("/issues/1", json={"label": "documentation"}, headers=HEADERS).status_code == 200
+    assert client.post("/triage", headers=HEADERS).json()["processed_count"] == 2
+    items = {i["id"]: i for i in client.get("/issues", headers=HEADERS).json()["items"]}
+    assert items[1]["predicted_label"] == "documentation"
+    assert items[2]["predicted_label"] in ("bug", "feature", "documentation")
+    assert items[1]["status"] == items[2]["status"] == "triaged"
+
+
+def test_label_update_rejects_bad_input(client):
+    assert client.patch("/issues/999", json={"label": "bug"}, headers=HEADERS).status_code == 404
+    assert client.patch("/issues/999", json={"label": "nonsense"}, headers=HEADERS).status_code == 422
+
+
+def test_webhook_stores_and_triages(client):
+    payload = {"action": "opened", "issue": issue(7), "repository": {"full_name": "acme/app"}}
+    assert send_webhook(client, payload, secret="wrong").status_code == 401
+    assert send_webhook(client, payload).status_code == 200
+    (item,) = client.get("/issues?repository=acme/app", headers=HEADERS).json()["items"]
+    assert item["status"] == "triaged"
+
+
+def test_failed_fetch_keeps_stored_issues(client, monkeypatch):
+    main.storage.bulk_save([issue(1)])
+
+    def fail(repo):
+        raise RuntimeError("GitHub is down")
+
+    monkeypatch.setattr(main, "fetch_issues", fail)
+    assert client.post("/sync?repo_name=acme/app", headers=HEADERS).status_code == 200
+    assert client.get("/issues", headers=HEADERS).json()["total"] == 1
+
+
+def test_older_database_is_upgraded(tmp_path, monkeypatch):
+    path = tmp_path / "old.db"
+    con = sqlite3.connect(path)
+    con.executescript("""
+        CREATE TABLE issues (id INTEGER PRIMARY KEY, number INTEGER, title TEXT, body TEXT, state TEXT,
+            created_at TEXT, html_url TEXT, status TEXT, predicted_label TEXT, priority_score INTEGER);
+        CREATE UNIQUE INDEX ix_issues_number ON issues (number);
+        INSERT INTO issues (id, number, title) VALUES (1, 1, 'Old issue');
+    """)
+    con.close()
+    monkeypatch.setattr(Config, "STORAGE_FILE", str(path))
+    storage = Storage()
+    storage.bulk_save([issue(2, number=1)])
+    assert [i["title"] for i in storage.load_data()] == ["Old issue", "Crash on startup"]

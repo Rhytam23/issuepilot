@@ -12,11 +12,9 @@ async def verify_signature(request: Request):
     if not signature:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Missing signature")
     
-    secret = Config.GITHUB_TOKEN # Ideally this should be a separate WEBHOOK_SECRET env var
+    secret = Config.WEBHOOK_SECRET
     if not secret:
-        # If no secret configured, we can't verify, so for safety we might fail or allow (dev mode)
-        # Assuming production readiness, we should fail or warn.
-        # For this implementation, let's assume WEBHOOK_SECRET is used or fallback to TOKEN.
+        # Without a secret the sender cannot be verified, so refuse.
         raise HTTPException(status_code=500, detail="Webhook secret not configured")
 
     payload_body = await request.body()

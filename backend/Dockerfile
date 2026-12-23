@@ -1,21 +1,15 @@
+# Build from the repository root: the app also serves frontend/ and trains from data/.
 FROM python:3.11-slim
 
-WORKDIR /app
+WORKDIR /app/backend
 
-# Install system dependencies
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    gcc \
-    && rm -rf /var/lib/apt/lists/*
-
-# Copy requirements and install dependencies
-COPY requirements.txt .
+COPY backend/requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-# Copy application code
-COPY . .
+COPY backend/src ./src
+COPY frontend /app/frontend
+COPY data /app/data
 
-# Expose port
 EXPOSE 8000
 
-# Command to run the application
-CMD ["uvicorn", "src.main:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]
+CMD ["uvicorn", "src.main:app", "--host", "0.0.0.0", "--port", "8000"]
