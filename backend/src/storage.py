@@ -1,4 +1,4 @@
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.orm import sessionmaker, Session
 from typing import List, Dict, Optional
 from src.config import Config
@@ -6,8 +6,9 @@ from src.models import Base, Issue
 
 class Storage:
     def __init__(self):
-        # Use sqlite:///issue_pilot.db for default
-        db_path = Config.STORAGE_FILE.replace(".json", ".db") if Config.STORAGE_FILE.endswith(".json") else "issue_pilot.db"
+        db_path = Config.STORAGE_FILE
+        if db_path.endswith(".json"):
+            db_path = db_path[: -len(".json")] + ".db"
         self.engine = create_engine(f"sqlite:///{db_path}", connect_args={"check_same_thread": False})
         self.SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=self.engine)
         self.create_tables()
@@ -27,50 +28,29 @@ class Storage:
             session.close()
 
     def create_tables(self):
-        """Creates the issues table if it doesn't exist."""
-        # Check if repository column exists, if not add it (simple migration)
-        try:
-            with self.engine.connect() as conn:
-                conn.execute(text("SELECT repository FROM issues LIMIT 1"))
-        except Exception:
-            # Column likely missing, add it
-            try:
-                with self.engine.connect() as conn:
+        """Creates the issues table, or brings an older one up to date."""
+        inspector = inspect(self.engine)
+        if inspector.has_table("issues"):
+            columns = {c["name"] for c in inspector.get_columns("issues")}
+            unique_number = any(
+                i["unique"] and i["column_names"] == ["number"]
+                for i in inspector.get_indexes("issues")
+            )
+            with self.engine.begin() as conn:
+                if "repository" not in columns:
                     conn.execute(text("ALTER TABLE issues ADD COLUMN repository TEXT"))
-                    conn.commit()
-            except Exception as e:
-                # Table might not exist yet, which is fine
-                pass
+                if "manual_correction" not in columns:
+                    conn.execute(text("ALTER TABLE issues ADD COLUMN manual_correction BOOLEAN DEFAULT 0"))
+                if unique_number:
+                    # Two repositories can both have an issue #1.
+                    conn.execute(text("DROP INDEX ix_issues_number"))
+                    conn.execute(text("CREATE INDEX ix_issues_number ON issues (number)"))
 
         Base.metadata.create_all(bind=self.engine)
 
     def save_issue_result(self, issue_id, result_data):
         """Saves or updates the analysis result in the database."""
-        session = self.get_session()
-        try:
-            issue = session.query(Issue).filter(Issue.id == str(issue_id)).first()
-            if not issue:
-                issue = Issue(id=str(issue_id))
-                session.add(issue)
-            
-            # Update fields
-            issue.number = result_data.get("number")
-            issue.title = result_data.get("title")
-            issue.body = result_data.get("body")
-            issue.state = result_data.get("state")
-            issue.created_at = result_data.get("created_at")
-            issue.html_url = result_data.get("html_url")
-            issue.status = result_data.get("status", "new")
-            issue.predicted_label = result_data.get("predicted_label")
-            issue.priority_score = result_data.get("priority_score", 0)
-            issue.repository = result_data.get("repository") # New field
-            
-            session.commit()
-        except Exception as e:
-            session.rollback()
-            raise e
-        finally:
-            session.close()
+        self.bulk_save([{**result_data, "id": int(issue_id)}])
 
     def bulk_save(self, issues_data: List[Dict]):
         """
@@ -103,6 +83,10 @@ class Storage:
                     issue.priority_score = data["priority_score"]
                 if "status" in data:
                     issue.status = data["status"]
+                if "repository" in data:
+                    issue.repository = data["repository"]
+                if "manual_correction" in data:
+                    issue.manual_correction = data["manual_correction"]
 
             session.commit()
         except Exception as e:

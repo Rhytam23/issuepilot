@@ -1,12 +1,14 @@
 from fastapi import FastAPI, HTTPException, BackgroundTasks, Request
 from fastapi.responses import StreamingResponse, FileResponse
-from typing import List, Dict
+from typing import List, Dict, Literal
 from src.github_client import fetch_issues
 from src.ml_model import IssueClassifier
 from src.priority_scorer import PriorityScorer
 from src.storage import Storage
 from src.config import Config
+import json
 import logging
+import secrets
 
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.util import get_remote_address
@@ -35,7 +37,9 @@ async def startup_event():
     # Load model on startup
     try:
         classifier.load_model()
-        logger.info("ML Model loaded successfully.")
+        if not classifier.model and Config.TRAINING_DATA.exists():
+            classifier.train(json.loads(Config.TRAINING_DATA.read_text(encoding="utf-8")))
+        logger.info("ML Model ready." if classifier.model else "No ML model and no training data found.")
     except Exception as e:
         logger.warning(f"Failed to load ML model: {e}. Please ensure it is trained.")
 
@@ -45,7 +49,7 @@ from fastapi.security import APIKeyHeader
 api_key_header = APIKeyHeader(name="X-API-Key")
 
 def get_api_key(api_key: str = Depends(api_key_header)):
-    if api_key != Config.API_KEY:
+    if not secrets.compare_digest(api_key.encode(), Config.API_KEY.encode()):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid API Key",
@@ -88,7 +92,7 @@ def run_sync_process(repo_name: str):
                 new_count += 1
             else:
                 # Update repository if missing
-                 if "repository" not in existing_map[issue["id"]]:
+                 if not existing_map[issue["id"]].get("repository"):
                      existing_map[issue["id"]]["repository"] = repo_name
         
         storage.bulk_save(list(existing_map.values()))
@@ -100,30 +104,30 @@ def run_sync_process(repo_name: str):
 @limiter.limit("5/minute")
 def run_triage(request: Request):
     """
-    Runs classification and priority scoring on all 'new' issues.
+    Runs classification and priority scoring on all stored issues.
     """
-    data = storage.load_data()
-    processed_count = 0
-    
-    # Identify issues needing triage
-    to_triage = [item for item in data] # For now, re-triage all or check status. 
-    # Let's re-triage all for simplicity to update scores as time passes.
-    
-    texts = [item.get("title", "") + " " + item.get("body", "") for item in to_triage]
-    
     try:
-        predictions = classifier.predict(texts)
+        processed_count = triage_all()
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Triage failed (Model Error): {e}")
+    return {"message": "Triage complete.", "processed_count": processed_count}
 
-    for i, item in enumerate(to_triage):
-        item["predicted_label"] = predictions[i]
+
+def triage_all() -> int:
+    """Labels and scores every stored issue. Scores rise with age, so all are redone."""
+    data = storage.load_data()
+    if not data:
+        return 0
+
+    predictions = classifier.predict([f"{item['title'] or ''} {item['body'] or ''}" for item in data])
+    for item, label in zip(data, predictions):
+        if not item["manual_correction"]:
+            item["predicted_label"] = label
         item["priority_score"] = scorer.calculate_score(item)
         item["status"] = "triaged"
-        processed_count += 1
-    
+
     storage.bulk_save(data)
-    return {"message": "Triage complete.", "processed_count": processed_count}
+    return len(data)
 
 @app.get("/issues", summary="List triaged issues", dependencies=[Depends(get_api_key)])
 def list_issues(status: str = None, min_score: int = 0, limit: int = 20, offset: int = 0, repository: str = None):
@@ -182,19 +186,14 @@ async def github_webhook(request: Request, background_tasks: BackgroundTasks):
             "state": issue.get("state"),
             "created_at": issue.get("created_at"),
             "html_url": issue.get("html_url"),
+            "repository": (payload.get("repository") or {}).get("full_name"),
             "status": "new",
-            "predicted_label": None,
-            "priority_score": 0
         }
         
         # Save to DB
         storage.save_issue_result(internal_issue["id"], internal_issue)
         
-        # Trigger triage for this specific issue
-        # Note: run_triage currently re-scans everything. We could optimize to triage just one.
-        # For Phase 2, let's trigger the full triage or a specific one.
-        # Let's just trigger the full triage for simplicity and correctness.
-        background_tasks.add_task(run_triage)
+        background_tasks.add_task(triage_all)
         
     return {"message": "Webhook received"}
 
@@ -249,7 +248,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 class LabelUpdate(BaseModel):
-    label: str
+    label: Literal["bug", "feature", "documentation"]
 
 @app.patch("/issues/{issue_id}", summary="Correct issue label", dependencies=[Depends(get_api_key)])
 def update_label(issue_id: int, update: LabelUpdate):
@@ -266,12 +265,12 @@ def update_label(issue_id: int, update: LabelUpdate):
             
     raise HTTPException(status_code=404, detail="Issue not found")
 
-app.mount("/dashboard", StaticFiles(directory="../frontend", html=True), name="static")
+app.mount("/dashboard", StaticFiles(directory=Config.FRONTEND_DIR, html=True), name="static")
 
 @app.get("/login", include_in_schema=False)
 async def login_page():
-    return FileResponse("../frontend/login.html")
+    return FileResponse(Config.FRONTEND_DIR / "login.html")
 
 @app.get("/", include_in_schema=False)
 async def root():
-    return FileResponse("../frontend/landing.html")
+    return FileResponse(Config.FRONTEND_DIR / "landing.html")

@@ -119,7 +119,7 @@ dark-mode, IDE-styled dashboard gives a filterable, multi-repo view of issue hea
 one-command Docker Compose setup.
 
 **Stack:** Python/ML backend (TF-IDF + Naive Bayes classifier), frontend dashboard, SQLite
-storage (`storage.db`), Docker Compose deployment.
+storage (created on first run), Docker Compose deployment.
 **Status:** functional dev-tooling project with a working quick-start.
 
 ### 🎯 Where This Can Be Used
@@ -195,13 +195,16 @@ This key protects your dashboard. Generate a strong key:
 openssl rand -hex 32
 # Result: 8f3... (copy this)
 ```
-Add to `.env`: `API_KEY=your_secure_key`
+Add to `.env`: `API_KEY=your_secure_key`. If it is empty, the server makes a temporary key and prints it in the log.
 
 #### 2. Getting a GitHub Token
 Required for fetching issues.
 1.  Go to **GitHub Settings** -> **Developer settings** -> **Personal access tokens** -> **Tokens (classic)**.
 2.  Generate new token with `repo` scope.
 3.  Add to `.env`: `GITHUB_TOKEN=ghp_...`
+
+#### 3. Receiving GitHub Webhooks (optional)
+Point a repository webhook for **Issues** events at `/webhook`, with content type `application/json`. Set the same secret in GitHub and in `.env` as `WEBHOOK_SECRET=...`. Without it, webhook requests are refused.
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>
 
@@ -219,7 +222,7 @@ See the [open issues](https://github.com/Rhytam23/issuepilot/issues) for a full 
 
 PRs are welcome! Please run tests before submitting:
 ```bash
-pytest backend/tests
+cd backend && python -m pytest
 ```
 
 <p align="right">(<a href="#readme-top">back to top</a>)</p>

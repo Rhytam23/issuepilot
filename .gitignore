@@ -9,6 +9,6 @@ venv/
 .idea/
 .vscode/
 *.log
-issue_pilot.db
+*.db
 storage.json
 model_artifacts/

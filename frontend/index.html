@@ -50,9 +50,12 @@
         }
 
         .activity-icon {
-            width: 30px;
-            height: 30px;
-            margin-bottom: 20px;
+            background: none;
+            border: 0;
+            padding: 0;
+            width: 36px;
+            height: 36px;
+            margin-bottom: 14px;
             cursor: pointer;
             opacity: 0.6;
             transition: 0.2s;
@@ -63,14 +66,19 @@
         }
 
         .activity-icon:hover,
-        .activity-icon.active {
+        .activity-icon:focus-visible {
             opacity: 1;
-            border-left: 2px solid var(--text-main);
+        }
+
+        :focus-visible {
+            outline: 2px solid var(--accent);
+            outline-offset: 2px;
         }
 
         /* Main Content Area */
         .main-layout {
             flex: 1;
+            min-width: 0;
             display: flex;
             flex-direction: column;
         }
@@ -99,7 +107,8 @@
             padding: 20px;
             overflow-y: auto;
             display: grid;
-            grid-template-rows: auto auto 1fr;
+            grid-template-rows: auto auto auto 1fr;
+            grid-template-columns: minmax(0, 1fr);
             gap: 20px;
             height: 100%;
         }
@@ -138,9 +147,33 @@
             border: 1px solid var(--border-color);
             padding: 10px;
             display: flex;
+            flex-wrap: wrap;
             gap: 10px;
             font-family: 'JetBrains Mono', monospace;
             align-items: center;
+        }
+
+        .notice {
+            font-family: 'JetBrains Mono', monospace;
+            font-size: 0.85rem;
+            color: var(--class);
+        }
+
+        .notice:empty {
+            display: none;
+        }
+
+        .notice.error {
+            color: var(--error);
+        }
+
+        .table-scroll {
+            overflow-x: auto;
+        }
+
+        .btn:disabled {
+            opacity: 0.4;
+            cursor: default;
         }
 
         .prompt {
@@ -265,6 +298,17 @@
             left: 50%;
             transform: translate(-50%, -50%);
             box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
+            max-width: 90vw;
+            max-height: 90vh;
+            overflow: auto;
+            box-sizing: border-box;
+        }
+
+        @media (max-width: 760px) {
+            .activity-bar { width: 44px; }
+            .workspace { padding: 12px; }
+            .stats-panel { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+            .stat-value { overflow-wrap: anywhere; }
         }
     </style>
 </head>
@@ -272,11 +316,8 @@
 <body>
     <!-- IDE Activity Bar -->
     <div class="activity-bar">
-        <div class="activity-icon active" title="Explorer">📂</div>
-        <div class="activity-icon" title="Search">🔍</div>
-        <div class="activity-icon" title="Source Control">⚡</div>
-        <div class="activity-icon" title="Debug" onclick="toggleCharts()">📈</div>
-        <div class="activity-icon" style="margin-top: auto;" title="Settings">⚙️</div>
+        <button class="activity-icon" title="Search by repository" aria-label="Search by repository" onclick="document.getElementById('repoFilter').focus()">🔍</button>
+        <button class="activity-icon" title="Charts" aria-label="Charts" onclick="toggleCharts()">📈</button>
     </div>
 
     <!-- Main Layout -->
@@ -284,8 +325,8 @@
         <header>
             <div class="breadcrumb">issue-pilot > <span>dashboard</span></div>
             <div style="display: flex; gap: 10px;">
-                <span id="connectionStatus" style="color: var(--comment); font-size: 0.8rem;">● Connected</span>
-                <a href="#" onclick="logout()" style="color: var(--text-muted); text-decoration: none;">[Logout]</a>
+                <span id="connectionStatus" style="color: var(--comment); font-size: 0.8rem;">● Connecting</span>
+                <button onclick="logout()" style="background: none; border: 0; font: inherit; cursor: pointer; color: var(--text-main);">[Logout]</button>
             </div>
         </header>
 
@@ -306,7 +347,7 @@
                 </div>
                 <div class="stat-card">
                     <div class="stat-label">// system_status</div>
-                    <div class="stat-value" style="color: var(--accent);">ONLINE</div>
+                    <div class="stat-value" id="systemStatus" style="color: var(--accent);">...</div>
                 </div>
             </div>
 
@@ -315,19 +356,24 @@
                 <span class="prompt">user@os:~/issues$</span>
                 <span style="color: var(--function);">filter</span>
                 <span style="color: var(--text-muted);">--repo</span>
-                <input type="text" id="repoFilter" placeholder="owner/repo" onchange="fetchIssues()" spellcheck="false">
-                <button class="btn" onclick="fetchIssues()">EXECUTE</button>
+                <input type="text" id="repoFilter" placeholder="owner/repo" aria-label="Filter by repository" onchange="applyFilter()" spellcheck="false">
+                <button class="btn" onclick="applyFilter()">EXECUTE</button>
+                <button class="btn" onclick="syncIssues()" title="Fetch open issues from GitHub for this repository">SYNC</button>
+                <button class="btn" onclick="triageIssues()" title="Label and score every stored issue">TRIAGE</button>
                 <div style="flex: 1;"></div>
                 <span class="prompt" style="font-size: 0.8rem; margin-right: 10px;" id="pageInfo">Page 1</span>
-                <button class="btn" style="background: var(--sidebar-bg); border: 1px solid var(--border-color);"
+                <button class="btn" id="prevPage" style="background: var(--sidebar-bg); border: 1px solid var(--border-color);"
                     onclick="changePage(-1)">PREV</button>
-                <button class="btn" style="background: var(--sidebar-bg); border: 1px solid var(--border-color);"
+                <button class="btn" id="nextPage" style="background: var(--sidebar-bg); border: 1px solid var(--border-color);"
                     onclick="changePage(1)">NEXT</button>
                 <button class="btn" style="text-decoration: none; margin-left: 10px;"
                     onclick="exportCSV()">EXPORT.CSV</button>
             </div>
 
+            <div class="notice" id="notice" role="status"></div>
+
             <!-- Code Table -->
+            <div class="table-scroll">
             <table class="code-table" id="issuesTable">
                 <thead>
                     <tr>
@@ -342,6 +388,7 @@
                 </thead>
                 <tbody></tbody>
             </table>
+            </div>
         </div>
     </div>
 
@@ -364,14 +411,78 @@
         const apiKey = localStorage.getItem('issuepilot_api_key');
         if (!apiKey) window.location.href = '/login';
 
-        // Chart Config
-        Chart.defaults.color = '#858585';
-        Chart.defaults.borderColor = '#333';
-        Chart.defaults.font.family = "'JetBrains Mono', monospace";
+        // Chart Config. The library comes from a CDN, so the table must work without it.
+        if (window.Chart) {
+            Chart.defaults.color = '#858585';
+            Chart.defaults.borderColor = '#333';
+            Chart.defaults.font.family = "'JetBrains Mono', monospace";
+        }
 
         function logout() {
             localStorage.removeItem('issuepilot_api_key');
             window.location.href = '/login';
+        }
+
+        function notify(text, isError = false) {
+            const el = document.getElementById('notice');
+            el.textContent = text;
+            el.classList.toggle('error', isError);
+        }
+
+        function setOnline(online) {
+            const status = document.getElementById('connectionStatus');
+            status.textContent = online ? '● Connected' : '● Disconnected';
+            status.style.color = online ? 'var(--comment)' : 'var(--error)';
+            document.getElementById('systemStatus').textContent = online ? 'ONLINE' : 'OFFLINE';
+        }
+
+        // Issue text comes from anyone on GitHub, so it must never be treated as HTML.
+        function escapeHtml(value) {
+            const map = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+            return String(value ?? '').replace(/[&<>"']/g, c => map[c]);
+        }
+
+        function safeUrl(value) {
+            return /^https?:\/\//i.test(value || '') ? value : '';
+        }
+
+        async function request(path, options = {}) {
+            let res;
+            try {
+                res = await fetch(path, { ...options, headers: { ...options.headers, 'X-API-Key': apiKey } });
+            } catch (err) {
+                setOnline(false);
+                throw new Error('Cannot reach the server.');
+            }
+            setOnline(true);
+            if (res.status === 401) { logout(); throw new Error('Signed out.'); }
+            if (!res.ok) {
+                const body = await res.json().catch(() => ({}));
+                throw new Error(typeof body.detail === 'string' ? body.detail : body.error || `Request failed (${res.status}).`);
+            }
+            return res;
+        }
+
+        async function syncIssues() {
+            const repo = document.getElementById('repoFilter').value.trim();
+            try {
+                await request('/sync' + (repo ? `?repo_name=${encodeURIComponent(repo)}` : ''), { method: 'POST' });
+                notify('Sync started. New issues appear here in a few seconds.');
+                setTimeout(fetchIssues, 4000);
+            } catch (err) { notify(`Sync failed: ${err.message}`, true); }
+        }
+
+        async function triageIssues() {
+            try {
+                const data = await (await request('/triage', { method: 'POST' })).json();
+                notify(`Triaged ${data.processed_count} issues.`);
+                fetchIssues();
+            } catch (err) { notify(err.message, true); }
+        }
+
+        function applyFilter() {
+            currentOffset = 0;
+            fetchIssues();
         }
 
         function toggleCharts() {
@@ -382,9 +493,7 @@
 
         async function fetchStats() {
             try {
-                const res = await fetch('/stats', { headers: { 'X-API-Key': apiKey } });
-                if (res.status === 401) logout();
-                const data = await res.json();
+                const data = await (await request('/stats')).json();
 
                 // Update "Variables"
                 document.getElementById('totalCount').innerText = data.total;
@@ -397,6 +506,7 @@
         }
 
         function renderChart(id, title, data) {
+            if (!window.Chart) return;
             const ctx = document.getElementById(id).getContext('2d');
             if (window.myCharts && window.myCharts[id]) window.myCharts[id].destroy();
             if (!window.myCharts) window.myCharts = {};
@@ -422,12 +532,7 @@
 
         async function exportCSV() {
             try {
-                const response = await fetch('/export', {
-                    headers: { 'X-API-Key': apiKey }
-                });
-
-                if (response.status === 401) { logout(); return; }
-
+                const response = await request('/export');
                 const blob = await response.blob();
                 const url = window.URL.createObjectURL(blob);
                 const a = document.createElement('a');
@@ -437,7 +542,7 @@
                 document.body.appendChild(a);
                 a.click();
                 window.URL.revokeObjectURL(url);
-            } catch (err) { alert('Export failed'); }
+            } catch (err) { notify(`Export failed: ${err.message}`, true); }
         }
 
         function changePage(direction) {
@@ -450,48 +555,51 @@
 
         async function updateLabel(id, newLabel) {
             try {
-                await fetch(`/issues/${id}`, {
+                await request(`/issues/${id}`, {
                     method: 'PATCH',
-                    headers: { 'Content-Type': 'application/json', 'X-API-Key': apiKey },
+                    headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ label: newLabel })
                 });
-                fetchIssues();
-            } catch (err) { alert('Update failed'); }
+                notify('Label saved.');
+            } catch (err) { notify(`Label not saved: ${err.message}`, true); }
+            fetchIssues();
         }
 
         async function fetchIssues() {
             try {
-                const repo = document.getElementById('repoFilter').value;
+                const repo = document.getElementById('repoFilter').value.trim();
                 document.getElementById('activeRepo').innerText = repo ? repo : 'ALL';
 
                 let url = `/issues?limit=${limit}&offset=${currentOffset}`;
-                if (repo) url += `&repository=${repo}`;
+                if (repo) url += `&repository=${encodeURIComponent(repo)}`;
 
-                const response = await fetch(url, { headers: { 'X-API-Key': apiKey } });
-                if (response.status === 401) logout();
-
-                const data = await response.json();
+                const data = await (await request(url)).json();
                 const tbody = document.querySelector('#issuesTable tbody');
                 tbody.innerHTML = '';
+
+                if (data.items.length === 0) {
+                    tbody.innerHTML = '<tr><td colspan="7">No issues here yet. Enter owner/repo above and press SYNC.</td></tr>';
+                }
 
                 data.items.forEach(issue => {
                     const row = document.createElement('tr');
                     const pred = issue.predicted_label || 'none';
 
                     row.innerHTML = `
-                        <td class="id-col">${issue.number}</td>
-                        <td style="color: var(--text-muted);">${issue.repository || '-'}</td>
-                        <td class="string-col">"${issue.title}"</td>
-                        <td><span class="status-badge status-${issue.status}">${issue.status}</span></td>
+                        <td class="id-col">${escapeHtml(issue.number)}</td>
+                        <td style="color: var(--text-muted);">${escapeHtml(issue.repository || '-')}</td>
+                        <td class="string-col">"${escapeHtml(issue.title)}"</td>
+                        <td><span class="status-badge status-${escapeHtml(issue.status)}">${escapeHtml(issue.status)}</span></td>
                         <td>
-                            <select onchange="updateLabel(${issue.id}, this.value)">
+                            <select aria-label="Label for issue ${escapeHtml(issue.number)}" onchange="updateLabel(${Number(issue.id)}, this.value)">
+                                ${pred === 'none' ? '<option value="" selected disabled>none</option>' : ''}
                                 <option value="bug" ${pred === 'bug' ? 'selected' : ''}>bug</option>
                                 <option value="feature" ${pred === 'feature' ? 'selected' : ''}>feature</option>
                                 <option value="documentation" ${pred === 'documentation' ? 'selected' : ''}>docs</option>
                             </select>
                         </td>
-                        <td style="color: var(--warning);">${issue.priority_score}</td>
-                        <td><a href="${issue.html_url}" target="_blank" style="color: var(--accent);">-></a></td>
+                        <td style="color: var(--warning);">${escapeHtml(issue.priority_score)}</td>
+                        <td><a href="${escapeHtml(safeUrl(issue.html_url))}" target="_blank" rel="noopener noreferrer" aria-label="Open issue ${escapeHtml(issue.number)} on GitHub" style="color: var(--keyword);">-&gt;</a></td>
                     `;
                     tbody.appendChild(row);
                 });
@@ -501,8 +609,10 @@
                 const currentPage = Math.floor(currentOffset / limit) + 1;
                 const totalPages = Math.ceil(data.total / limit) || 1;
                 document.getElementById('pageInfo').innerText = `Page ${currentPage}/${totalPages}`;
+                document.getElementById('prevPage').disabled = currentPage <= 1;
+                document.getElementById('nextPage').disabled = currentPage >= totalPages;
 
-            } catch (error) { console.error(error); }
+            } catch (err) { notify(err.message, true); }
         }
 
         fetchIssues();

@@ -17,7 +17,7 @@ class PriorityScorer:
         Calculates priority score based on keywords in title/body and issue age.
         """
         score = 0
-        text = (issue.get("title", "") + " " + issue.get("body", "")).lower()
+        text = f"{issue.get('title') or ''} {issue.get('body') or ''}".lower()
 
         # Keyword scoring
         for keyword, points in self.priority_keywords.items():
